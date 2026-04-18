@@ -1,97 +1,68 @@
-# MSBA7035 Individual Assignment 2 — GitHub Tool Calling
+# Azure OpenAI GitHub Agent
 
-Python program that uses **Azure OpenAI** function calling with exactly **two** GitHub REST tools:
+这是一个基于 **Azure OpenAI 函数调用** 的智能代理，**仅支持调用两个 GitHub REST API**：
 
-1. `GET https://api.github.com/search/repositories`
-2. `GET https://api.github.com/repos/{owner}/{repo}`
+1. `GET https://api.github.com/search/repositories`  
+2. `GET https://api.github.com/repos/{owner}/{repo}`  
 
-## Project layout
+## 项目结构
 
-- `prompt_engineering.py` — system prompts and instruction strings
-- `function_calling.py` — tool JSON schemas + GitHub HTTP client + tool execution
-- `agent_chatbot.py` — single-agent loop, Azure retry backoff, parallel tool calls, multi-turn state, **rolling LLM summarization** when the transcript grows (see `CONTEXT_SUMMARIZE_THRESHOLD` / `CONTEXT_RECENT_KEEP` in `.env`)
-- `azure_openai_client.py` — thin Azure OpenAI wrapper
-- `main.py` — CLI (one-shot or interactive)
-- `app.py` — web UI，深色极简聊天（推荐 `streamlit run app.py`）
-- `streamlit_app.py` — 兼容入口，内部调用 `app.py`
-- `tests/test_cases.jsonl` — JSONL test scenarios (English)
-- `tests/run_tests.py` — validates JSONL and runs unit tests
-- `tests/run_semantic_eval.py` — optional **LLM-as-judge** eval (live API; see below)
+- `prompt_engineering.py` — 定义系统提示词与指令模板  
+- `function_calling.py` — 工具 JSON schema、GitHub HTTP 客户端与执行逻辑  
+- `agent_chatbot.py` — 单智能体循环，Azure 重试退避，工具并行调用，多轮对话状态管理，支持 **滚动 LLM 摘要**  
+- `azure_openai_client.py` — 轻量级 Azure OpenAI 封装  
+- `main.py` — CLI（支持单次或交互模式）  
+- `app.py` — Web UI（运行方式：`streamlit run app.py`）  
+- `streamlit_app.py` — 与 `app.py` 等效  
 
-## Setup
+## 环境配置
 
 ```bash
-cd 3036551897
+cd your_project_directory
 python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env: set AZURE_OPENAI_* and optionally GITHUB_TOKEN
+# 编辑 .env: 设置 AZURE_OPENAI_*，可选设置 GITHUB_TOKEN（未设置时可能受限于 GitHub API 速率）
 ```
 
-## Run
+## 运行方式
 
-One-shot (default demo query if you pass no argument):
-
+### 单次运行
 ```bash
 python main.py
-python main.py "Find popular Python repositories about machine learning."
-python main.py --trace-json "Compare microsoft/vscode and facebook/react"
+python main.py "查找热门的 Python 机器学习仓库"
+python main.py --trace-json "比较 microsoft/vscode 和 facebook/react"
 ```
+> `--trace-json` 会输出工具调用与结果的 JSON trace，便于调试。
 
-Interactive multi-turn session (welcome banner + follow-up hints; long chats are auto-summarized):
-
+### 交互式多轮会话
 ```bash
 python main.py -i
 python main.py -i --no-banner
 ```
+支持多轮追问与上下文保持，长对话自动摘要。
 
-Optional context tuning (in `.env`):
+### CLI 流式输出
+```bash
+python main.py --stream -i
+python main.py --stream "你的问题"
+```
+逐 token 打印答案，stderr 显示阶段信息。
 
-- `CONTEXT_SUMMARIZE_THRESHOLD` — total messages before folding older turns into a rolling summary (default `28`).
-- `CONTEXT_RECENT_KEEP` — how many recent messages to keep verbatim after each fold (default `10`).
-
-Rolling summary persistence (multi-turn / Streamlit): by default `memory.json` in the project root stores the compressed memory between runs. Disable with `AGENT_PERSIST_MEMORY=0`. Agent step logs: `AGENT_STEP_LOG=1`.
-
-Web UI (dark theme, streaming, `st.status` for agent + GitHub phases):
-
+### Web UI
 ```bash
 streamlit run app.py
 # 或
 streamlit run streamlit_app.py
 ```
+深色主题，流式输出，`st.status` 展示代理与 GitHub 阶段。
 
-CLI streaming (prints answer tokens; phases on stderr; no spinner):
+## 上下文与摘要
 
-```bash
-python main.py --stream -i
-python main.py --stream "your question"
-```
+- `CONTEXT_SUMMARIZE_THRESHOLD` — 消息数超过阈值时，将旧内容折叠为滚动摘要（默认 `28`）  
+- `CONTEXT_RECENT_KEEP` — 每次折叠后保留的最近消息数（默认 `10`）  
 
-## Tests (offline)
+滚动摘要持久化：默认存储在项目根目录的 `memory.json`，可通过 `AGENT_PERSIST_MEMORY=0` 禁用。  
+日志开关：`AGENT_STEP_LOG=1`。   
 
-```bash
-python tests/run_tests.py
-# or
-python -m pytest tests/test_function_calling.py -q
-```
-
-**Order:** `run_tests.py` first validates `test_cases.jsonl`, then runs pytest on `test_function_calling.py` in **source file order** (six tests). With `--semantic-eval`, `run_semantic_eval.py` runs JSONL rows **top to bottom**, skipping `test_003` / `test_004` (`mock_response`).
-
-## Semantic evaluation (optional, live Azure + GitHub)
-
-Runs the real agent on `test_cases.jsonl` (skips rows with `mock_response`), then asks a **judge** model to score faithfulness / relevancy / tool hints. Costs tokens; slow runs are flagged vs `EVAL_LATENCY_WARN_SEC` (default 15s).
-
-```bash
-python tests/run_semantic_eval.py
-python tests/run_semantic_eval.py --skip-judge   # agent + latency only
-python tests/run_semantic_eval.py --no-stream    # no token stream on stderr
-python tests/run_tests.py --semantic-eval        # pytest first, then eval
-```
-
-Agent answer + judge JSON stream to **stderr** by default; `[case]` lines and the final JSON summary stay on **stdout** (easy to `2>/dev/null` or redirect).
-
-## Notes
-
-- Keep secrets in `.env` only; do not commit `.env` to public repositories.
-- For submission zip, include a populated `.env` if the course requires it.
